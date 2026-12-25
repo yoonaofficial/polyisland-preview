@@ -533,9 +533,17 @@ function displayQuestion() {
         }
 
         function nextQuestion() { 
+            if (typeof isSettlementOpen === 'function' && isSettlementOpen()) return;
             if (ladderSession.active) return ladderAdvance();
-            if (currentIndex < questions.length - 1) { 
-                currentIndex++; 
-                displayQuestion(); 
-            } 
+            if (typeof lockNextButtonsForAdvance === 'function' && !lockNextButtonsForAdvance()) return;
+            const go = () => {
+                if (typeof unlockNextButtonsAfterAdvance === 'function') unlockNextButtonsAfterAdvance();
+                if (typeof isSettlementOpen === 'function' && isSettlementOpen()) return;
+                if (currentIndex < questions.length - 1) { 
+                    currentIndex++; 
+                    displayQuestion(); 
+                }
+            };
+            if (typeof waitForAnswerSfx === 'function') waitForAnswerSfx(1500).then(go);
+            else go();
         }

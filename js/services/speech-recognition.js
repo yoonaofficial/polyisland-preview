@@ -15,6 +15,57 @@
         let speechHeardSound = false;
         let micStreamActive = null;
         let micTrackLive = false;
+        let speechEngineStarted = false;
+        let speechStartRetryUsed = false;
+        let speechStartWatch = null;
+        let speechRecovering = false;
+
+        function clearSpeechStartWatch() {
+            if (speechStartWatch) {
+                clearTimeout(speechStartWatch);
+                speechStartWatch = null;
+            }
+        }
+
+        function switchToTypingAfterSpeechFailure() {
+            if (typeof switchAnswerModeToTyping === 'function') switchAnswerModeToTyping();
+            showMicUserMessage('語音辨識無法啟動，已改用打字作答');
+        }
+
+        function recoverSpeechRecognitionOnce() {
+            if (speechRecovering) return;
+            if (speechStartRetryUsed) {
+                clearSpeechStartWatch();
+                try { stopSpeechRecognition(); } catch (e) {}
+                switchToTypingAfterSpeechFailure();
+                return;
+            }
+            speechStartRetryUsed = true;
+            speechRecovering = true;
+            clearSpeechStartWatch();
+            try { stopSpeechRecognition({ soft: true }); } catch (e) {}
+            speechRecovering = false;
+            const ok = initSpeechRecognition();
+            if (!ok || !recognition) {
+                switchToTypingAfterSpeechFailure();
+                return;
+            }
+            try {
+                recognition.start();
+                armSpeechStartWatch(recognition);
+            } catch (e) {
+                switchToTypingAfterSpeechFailure();
+            }
+        }
+
+        function armSpeechStartWatch(rec) {
+            clearSpeechStartWatch();
+            speechStartWatch = setTimeout(function () {
+                speechStartWatch = null;
+                if (speechEngineStarted || recognition !== rec || speechManualStop) return;
+                recoverSpeechRecognitionOnce();
+            }, 1000);
+        }
 
 
         /* ========== 統一麥克風狀態機（三模式共用） ==========
@@ -87,6 +138,7 @@
 
         function getMicBlockReason() {
             if (audioPlaybackBusy) return '請等題目音播放完畢再錄音';
+            if (typeof answerSfxPlaying !== 'undefined' && answerSfxPlaying) return '請等題目音播放完畢再錄音';
             if (micState === MIC_STARTING) return '麥克風啟動中，請稍候';
             if (micState === MIC_STOPPING) return '正在關閉麥克風，請稍候';
             if (micState === MIC_COOLDOWN) return '請稍候再錄';
@@ -328,6 +380,7 @@
                 speechManualStop = true;
                 speechSessionActive = false;
                 if (speechRestartTimer) { clearTimeout(speechRestartTimer); speechRestartTimer = null; }
+                clearSpeechStartWatch();
                 if (speechSoundWatchdog) { clearTimeout(speechSoundWatchdog); speechSoundWatchdog = null; }
                 if (!soft) isStartingRecording = false;
                 if (recognition) {
@@ -339,9 +392,21 @@
                         recognition.onaudiostart = null;
                         recognition.onsoundstart = null;
                         recognition.onspeechstart = null;
+                        try { recognition.stop(); } catch (eStop) {}
                         recognition.abort();
                     } catch (e) {}
                     recognition = null;
+                }
+                if (!soft) {
+                    try {
+                        if (mediaRecorder && mediaRecorder.stream) {
+                            mediaRecorder.stream.getTracks().forEach(function (track) {
+                                try { track.stop(); track.enabled = false; } catch (eTrack) {}
+                            });
+                        }
+                    } catch (e) {}
+                    try { releaseActiveMicStream(); } catch (e) {}
+                    if (typeof noteMicReleased === 'function') noteMicReleased();
                 }
                 // 停止 MediaRecorder（onstop 會組 Blob 並 stop tracks）
                 stopMediaRecording();
@@ -584,6 +649,12 @@
          * 取得瀏覽器支援的 MediaRecorder MIME（iPhone 優先 mp4）
          * 依序檢查，回傳第一個支援的格式；建立 Recorder 與 Blob 必須用同一個值
          */
+        function isIOSSafariBrowser() {
+            const ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+            const iOS = /iP(hone|ad|od)/i.test(ua) || (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+            return !!iOS;
+        }
+
         function getSupportedMimeType() {
             if (!window.MediaRecorder || typeof MediaRecorder.isTypeSupported !== 'function') {
                 return '';
@@ -1068,6 +1139,7 @@
 
             stopSpeechRecognition({ soft: true });
             if (typeof stopAllAudioPlayback === 'function') stopAllAudioPlayback();
+            speechEngineStarted = false;
             speechSessionActive = true;
             speechManualStop = false;
             speechCommittedTranscript = '';
@@ -1095,10 +1167,12 @@
                     activeLbl.innerText = micTrackLive ? "已收到聲音，辨識中..." : "辨識中（若上方無橘點請點重置鍵）...";
                 }
             };
-            rec.onaudiostart = markSpeechHeard;
+            rec.onaudiostart = () => { speechEngineStarted = true; clearSpeechStartWatch(); markSpeechHeard(); };
             rec.onsoundstart = markSpeechHeard;
             rec.onspeechstart = markSpeechHeard;
             rec.onstart = () => {
+                speechEngineStarted = true;
+                clearSpeechStartWatch();
                 isStartingRecording = false;
                 isToggling = false;
                 // 若硬體音訊軌道已確認 live，才維持錄音紅燈；否則等 onaudiostart 才亮
@@ -1140,6 +1214,10 @@
             rec.onerror = (e) => {
                 const errCode = (e && e.error) ? e.error : 'unknown';
                 console.warn("語音辨識出錯:", errCode);
+                if ((errCode === 'audio-capture' || errCode === 'aborted') && !speechManualStop && !speechRecovering) {
+                    recoverSpeechRecognitionOnce();
+                    return;
+                }
                 if (typeof ladderNoteDeviceIssue === 'function') ladderNoteDeviceIssue();
                 window.__speechFailureCount = (window.__speechFailureCount || 0) + 1;
                 const transient = ['no-speech','aborted','network'].includes(errCode);
@@ -1236,6 +1314,8 @@
 
             if (isToggling || micState === MIC_STARTING) return;
             isToggling = true;
+            speechStartRetryUsed = false;
+            speechEngineStarted = false;
             setMicState(MIC_STARTING);
 
             try {
@@ -1313,6 +1393,7 @@
                     if (activeLbl) activeLbl.innerText = "麥克風已啟動，請開始發音...";
                     try {
                         recognition.start();
+                        armSpeechStartWatch(recognition);
                     } catch (startErr) {
                         console.warn("recognition.start 失敗:", startErr);
                         setMicTroubleState(true);
@@ -1321,7 +1402,10 @@
                         return;
                     }
                     // 並行啟動 MediaRecorder 備份（iPhone 可回放）
-                    try { startMediaRecording(); } catch (e) { console.warn(e); }
+                    // iOS Safari 與語音辨識共用音訊階段，備份錄音會讓後續辨識失效，所以只在其他平台啟動。
+                    if (!isIOSSafariBrowser()) {
+                        try { startMediaRecording(); } catch (e) { console.warn(e); }
+                    }
 
                     var startedRec = recognition;
                     setTimeout(function () {

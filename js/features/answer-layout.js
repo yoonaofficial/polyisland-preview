@@ -263,6 +263,15 @@
             return byId('input-answer-typed-' + key);
         }
 
+        function switchAnswerModeToTyping() {
+            if (answerInputMode === 'type') {
+                applyAnswerModeUI();
+                return;
+            }
+            answerInputMode = 'type';
+            applyAnswerModeUI();
+        }
+
         function toggleAnswerMode() {
             stopSpeechRecognition();
             answerInputMode = (answerInputMode === 'type') ? 'voice' : 'type';

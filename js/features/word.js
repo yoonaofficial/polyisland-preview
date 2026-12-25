@@ -396,9 +396,17 @@
         }
 
         function nextWordQuestion() { 
+            if (typeof isSettlementOpen === 'function' && isSettlementOpen()) return;
             if (ladderSession.active) return ladderAdvance();
-            if (wordIndex < wordQuestions.length - 1) { 
-                wordIndex++; 
-                displayWordQuestion(); 
-            } 
+            if (typeof lockNextButtonsForAdvance === 'function' && !lockNextButtonsForAdvance()) return;
+            const go = () => {
+                if (typeof unlockNextButtonsAfterAdvance === 'function') unlockNextButtonsAfterAdvance();
+                if (typeof isSettlementOpen === 'function' && isSettlementOpen()) return;
+                if (wordIndex < wordQuestions.length - 1) { 
+                    wordIndex++; 
+                    displayWordQuestion(); 
+                }
+            };
+            if (typeof waitForAnswerSfx === 'function') waitForAnswerSfx(1500).then(go);
+            else go();
         }
